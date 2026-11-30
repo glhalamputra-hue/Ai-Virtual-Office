@@ -1,0 +1,392 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 4.1: Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidOptionalId(id) {
+      return id is string && (id.size() == 0 || (id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$')));
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function userDocExists(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId));
+    }
+
+    function meetingDocExists(userId, meetingId) {
+      return exists(/databases/$(database)/documents/users/$(userId)/meetings/$(meetingId));
+    }
+
+    function isValidStringList(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || arr[0] is string);
+    }
+
+    // --- Validation Blueprints ---
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'ownerId', 'displayName', 'email', 'companyName', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'ownerId', 'displayName', 'email', 'companyName', 'role', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == userId && isValidId(data.uid)
+        && data.ownerId is string && data.ownerId == request.auth.uid
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 100
+        && data.role is string && data.role == 'director'
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEmployee(data, employeeId) {
+      return data.keys().hasAll(['id', 'ownerId', 'name', 'position', 'department', 'personality', 'description', 'skills', 'systemInstructions', 'state', 'availability', 'currentActivity', 'currentTaskId', 'tileX', 'tileY', 'deskX', 'deskY', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'name', 'position', 'department', 'personality', 'description', 'skills', 'systemInstructions', 'state', 'availability', 'currentActivity', 'currentTaskId', 'tileX', 'tileY', 'deskX', 'deskY', 'createdAt', 'updatedAt'])
+        && data.id is string && data.id == employeeId && isValidId(data.id)
+        && data.ownerId is string && data.ownerId == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.position is string && data.position.size() >= 1 && data.position.size() <= 80
+        && data.department is string && data.department.size() >= 1 && data.department.size() <= 80
+        && data.personality is string && data.personality.size() >= 1 && data.personality.size() <= 500
+        && data.description is string && data.description.size() >= 1 && data.description.size() <= 600
+        && isValidStringList(data.skills, 10)
+        && data.systemInstructions is string && data.systemInstructions.size() >= 1 && data.systemInstructions.size() <= 2000
+        && data.state is string && data.state in ['Idle', 'Walking', 'Working', 'Thinking', 'Meeting', 'Talking', 'Waiting', 'Error']
+        && data.availability is string && data.availability in ['Available', 'Busy', 'In Meeting', 'Offline']
+        && data.currentActivity is string && data.currentActivity.size() <= 200
+        && isValidOptionalId(data.currentTaskId)
+        && data.tileX is number && data.tileX >= 0 && data.tileX <= 50
+        && data.tileY is number && data.tileY >= 0 && data.tileY <= 50
+        && data.deskX is number && data.deskX >= 0 && data.deskX <= 50
+        && data.deskY is number && data.deskY >= 0 && data.deskY <= 50
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProject(data, projectId) {
+      return data.keys().hasAll(['id', 'ownerId', 'title', 'brief', 'leadAgentId', 'status', 'progress', 'finalSummary', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'title', 'brief', 'leadAgentId', 'status', 'progress', 'finalSummary', 'createdAt', 'updatedAt'])
+        && data.id is string && data.id == projectId && isValidId(data.id)
+        && data.ownerId is string && data.ownerId == request.auth.uid
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.brief is string && data.brief.size() >= 1 && data.brief.size() <= 2000
+        && data.leadAgentId is string && isValidId(data.leadAgentId) && data.leadAgentId.size() <= 64
+        && data.status is string && data.status in ['Planning', 'Active', 'Review', 'Completed', 'Cancelled']
+        && data.progress is number && data.progress >= 0 && data.progress <= 100
+        && data.finalSummary is string && data.finalSummary.size() <= 15000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTask(data, taskId) {
+      return data.keys().hasAll(['id', 'ownerId', 'projectId', 'title', 'description', 'assignedAgentId', 'createdBy', 'priority', 'status', 'deadline', 'progress', 'planSteps', 'output', 'evaluation', 'errorInfo', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'projectId', 'title', 'description', 'assignedAgentId', 'createdBy', 'priority', 'status', 'deadline', 'progress', 'planSteps', 'output', 'evaluation', 'errorInfo', 'createdAt', 'updatedAt'])
+        && data.id is string && data.id == taskId && isValidId(data.id)
+        && data.ownerId is string && data.ownerId == request.auth.uid
+        && isValidOptionalId(data.projectId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 180
+        && data.description is string && data.description.size() >= 1 && data.description.size() <= 2500
+        && data.assignedAgentId is string && isValidId(data.assignedAgentId) && data.assignedAgentId.size() <= 64
+        && data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 64
+        && data.priority is string && data.priority in ['Low', 'Medium', 'High', 'Critical']
+        && data.status is string && data.status in ['Pending', 'Assigned', 'In Progress', 'Waiting', 'Review', 'Completed', 'Failed', 'Cancelled']
+        && data.deadline is string && data.deadline.size() <= 64
+        && data.progress is number && data.progress >= 0 && data.progress <= 100
+        && isValidStringList(data.planSteps, 10)
+        && data.output is string && data.output.size() <= 20000
+        && data.evaluation is string && data.evaluation.size() <= 2000
+        && data.errorInfo is string && data.errorInfo.size() <= 1000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMessage(data, messageId) {
+      return data.keys().hasAll(['id', 'ownerId', 'conversationId', 'senderId', 'senderName', 'recipientId', 'content', 'messageType', 'createdAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'conversationId', 'senderId', 'senderName', 'recipientId', 'content', 'messageType', 'createdAt'])
+        && data.id is string && data.id == messageId && isValidId(data.id)
+        && data.ownerId is string && data.ownerId == request.auth.uid
+        && data.conversationId is string && isValidId(data.conversationId)
+        && data.senderId is string && isValidId(data.senderId) && data.senderId.size() <= 64
+        && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 80
+        && data.recipientId is string && isValidId(data.recipientId) && data.recipientId.size() <= 64
+        && data.content is string && data.content.size() >= 1 && data.content.size() <= 8000
+        && data.messageType is string && data.messageType in ['direct', 'inter_agent', 'system']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidMemory(data, memoryId) {
+      return data.keys().hasAll(['id', 'ownerId', 'employeeId', 'category', 'content', 'keywords', 'importance', 'createdAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'employeeId', 'category', 'content', 'keywords', 'importance', 'createdAt'])
+        && data.id is string && data.id == memoryId && isValidId(data.id)
+        && data.ownerId is string && data.ownerId == request.auth.uid
+        && data.employeeId is string && isValidId(data.employeeId) && data.employeeId.size() <= 64
+        && data.category is string && data.category in ['identity', 'role_knowledge', 'task_history', 'project_context', 'important_findings', 'conversation']
+        && data.content is string && data.content.size() >= 1 && data.content.size() <= 2000
+        && isValidStringList(data.keywords, 10)
+        && data.importance is number && data.importance >= 1 && data.importance <= 10
+        && data.createdAt is timestamp;
+    }
+
+    function isValidMeeting(data, meetingId) {
+      return data.keys().hasAll(['id', 'ownerId', 'title', 'agenda', 'hostAgentId', 'participantIds', 'status', 'decisions', 'summary', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'title', 'agenda', 'hostAgentId', 'participantIds', 'status', 'decisions', 'summary', 'createdAt', 'updatedAt'])
+        && data.id is string && data.id == meetingId && isValidId(data.id)
+        && data.ownerId is string && data.ownerId == request.auth.uid
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 180
+        && data.agenda is string && data.agenda.size() >= 1 && data.agenda.size() <= 2000
+        && data.hostAgentId is string && isValidId(data.hostAgentId) && data.hostAgentId.size() <= 64
+        && isValidStringList(data.participantIds, 6)
+        && data.status is string && data.status in ['Scheduled', 'In Progress', 'Completed', 'Cancelled']
+        && isValidStringList(data.decisions, 10)
+        && data.summary is string && data.summary.size() <= 10000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMeetingTurn(data, meetingId, turnId) {
+      return data.keys().hasAll(['id', 'ownerId', 'meetingId', 'speakerId', 'speakerName', 'speakerRole', 'content', 'turnType', 'createdAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'meetingId', 'speakerId', 'speakerName', 'speakerRole', 'content', 'turnType', 'createdAt'])
+        && data.id is string && data.id == turnId && isValidId(data.id)
+        && data.ownerId is string && data.ownerId == request.auth.uid
+        && data.meetingId is string && data.meetingId == meetingId && isValidId(data.meetingId)
+        && data.speakerId is string && isValidId(data.speakerId) && data.speakerId.size() <= 64
+        && data.speakerName is string && data.speakerName.size() >= 1 && data.speakerName.size() <= 80
+        && data.speakerRole is string && data.speakerRole.size() >= 1 && data.speakerRole.size() <= 80
+        && data.content is string && data.content.size() >= 1 && data.content.size() <= 4000
+        && data.turnType is string && data.turnType in ['opening', 'report', 'opinion', 'question', 'response', 'director', 'closing']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidReport(data, reportId) {
+      return data.keys().hasAll(['id', 'ownerId', 'title', 'authorAgentId', 'authorName', 'taskId', 'projectId', 'summary', 'content', 'createdAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'title', 'authorAgentId', 'authorName', 'taskId', 'projectId', 'summary', 'content', 'createdAt'])
+        && data.id is string && data.id == reportId && isValidId(data.id)
+        && data.ownerId is string && data.ownerId == request.auth.uid
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 180
+        && data.authorAgentId is string && isValidId(data.authorAgentId) && data.authorAgentId.size() <= 64
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80
+        && isValidOptionalId(data.taskId)
+        && isValidOptionalId(data.projectId)
+        && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 1000
+        && data.content is string && data.content.size() >= 1 && data.content.size() <= 20000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidActivityLog(data, logId) {
+      return data.keys().hasAll(['id', 'ownerId', 'actorId', 'actorName', 'actionType', 'message', 'targetId', 'createdAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'actorId', 'actorName', 'actionType', 'message', 'targetId', 'createdAt'])
+        && data.id is string && data.id == logId && isValidId(data.id)
+        && data.ownerId is string && data.ownerId == request.auth.uid
+        && data.actorId is string && isValidId(data.actorId) && data.actorId.size() <= 64
+        && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 80
+        && data.actionType is string && data.actionType in ['task_created', 'task_started', 'task_completed', 'task_failed', 'agent_collab', 'meeting_started', 'meeting_completed', 'report_filed', 'memory_saved', 'office_event']
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 500
+        && isValidOptionalId(data.targetId)
+        && data.createdAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().uid == existing().uid
+        && incoming().role == existing().role
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'companyName', 'updatedAt']);
+      allow delete: if false;
+
+      match /employees/{employeeId} {
+        allow get: if isOwner(userId) && isValidId(employeeId) && userDocExists(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(employeeId)
+          && isValidEmployee(incoming(), employeeId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && userDocExists(userId);
+        allow update: if isOwner(userId)
+          && isValidId(employeeId)
+          && isValidEmployee(incoming(), employeeId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().id == existing().id
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['state', 'availability', 'currentActivity', 'currentTaskId', 'tileX', 'tileY', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['personality', 'systemInstructions', 'skills', 'updatedAt'])
+          )
+          && userDocExists(userId);
+        allow delete: if false;
+      }
+
+      match /projects/{projectId} {
+        allow get: if isOwner(userId) && isValidId(projectId) && userDocExists(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(projectId)
+          && isValidProject(incoming(), projectId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && userDocExists(userId);
+        allow update: if isOwner(userId)
+          && isValidId(projectId)
+          && isValidProject(incoming(), projectId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().id == existing().id
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && !(existing().status in ['Completed', 'Cancelled'])
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'progress', 'finalSummary', 'updatedAt'])
+          )
+          && userDocExists(userId);
+        allow delete: if isOwner(userId) && isValidId(projectId) && userDocExists(userId);
+      }
+
+      match /tasks/{taskId} {
+        allow get: if isOwner(userId) && isValidId(taskId) && userDocExists(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(taskId)
+          && isValidTask(incoming(), taskId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && userDocExists(userId);
+        allow update: if isOwner(userId)
+          && isValidId(taskId)
+          && isValidTask(incoming(), taskId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().id == existing().id
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && !(existing().status in ['Completed', 'Cancelled'])
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'progress', 'planSteps', 'output', 'evaluation', 'errorInfo', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['assignedAgentId', 'priority', 'deadline', 'updatedAt']) ||
+            (incoming().status == 'Cancelled' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+          )
+          && userDocExists(userId);
+        allow delete: if isOwner(userId) && isValidId(taskId) && userDocExists(userId);
+      }
+
+      match /messages/{messageId} {
+        allow get: if isOwner(userId) && isValidId(messageId) && userDocExists(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(messageId)
+          && isValidMessage(incoming(), messageId)
+          && incoming().createdAt == request.time
+          && userDocExists(userId);
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(messageId) && userDocExists(userId);
+      }
+
+      match /memories/{memoryId} {
+        allow get: if isOwner(userId) && isValidId(memoryId) && userDocExists(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(memoryId)
+          && isValidMemory(incoming(), memoryId)
+          && incoming().createdAt == request.time
+          && userDocExists(userId);
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(memoryId) && userDocExists(userId);
+      }
+
+      match /meetings/{meetingId} {
+        allow get: if isOwner(userId) && isValidId(meetingId) && userDocExists(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(meetingId)
+          && isValidMeeting(incoming(), meetingId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && userDocExists(userId);
+        allow update: if isOwner(userId)
+          && isValidId(meetingId)
+          && isValidMeeting(incoming(), meetingId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().id == existing().id
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && !(existing().status in ['Completed', 'Cancelled'])
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'decisions', 'summary', 'updatedAt'])
+          )
+          && userDocExists(userId);
+        allow delete: if isOwner(userId) && isValidId(meetingId) && userDocExists(userId);
+
+        match /turns/{turnId} {
+          allow get: if isOwner(userId) && isValidId(meetingId) && isValidId(turnId) && userDocExists(userId) && meetingDocExists(userId, meetingId);
+          allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+          allow create: if isOwner(userId)
+            && isValidId(meetingId)
+            && isValidId(turnId)
+            && isValidMeetingTurn(incoming(), meetingId, turnId)
+            && incoming().createdAt == request.time
+            && userDocExists(userId)
+            && meetingDocExists(userId, meetingId);
+          allow update: if false;
+          allow delete: if false;
+        }
+      }
+
+      match /reports/{reportId} {
+        allow get: if isOwner(userId) && isValidId(reportId) && userDocExists(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(reportId)
+          && isValidReport(incoming(), reportId)
+          && incoming().createdAt == request.time
+          && userDocExists(userId);
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(reportId) && userDocExists(userId);
+      }
+
+      match /activity_logs/{logId} {
+        allow get: if isOwner(userId) && isValidId(logId) && userDocExists(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(logId)
+          && isValidActivityLog(incoming(), logId)
+          && incoming().createdAt == request.time
+          && userDocExists(userId);
+        allow update: if false;
+        allow delete: if false;
+      }
+    }
+  }
+}
